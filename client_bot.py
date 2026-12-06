@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # ============================================================
-# Telegram-бот «Свежие клиенты без сайта» v16.2 (ФИНАЛ)
+# Telegram-бот «Свежие клиенты без сайта» v17.0 (Расширенный поиск)
 # ============================================================
 
 import telebot
@@ -25,7 +25,6 @@ bot = telebot.TeleBot(BOT_TOKEN)
 ADMIN_ID = 7637628167  
 PRICE_RUB = 300 
 
-# ТВОЯ ССЫЛКА НА СБЕР
 SBER_LINK = "https://www.sberbank.ru/ru/choise_bank?requisiteNumber=79944487255&bankCode=100000000111" 
 
 DB_FILE = "bot_database.db"
@@ -136,7 +135,8 @@ def clean_phone_strict(raw):
     digits = "".join(c for c in str(raw) if c.isdigit())
     if len(digits) == 11 and digits[0] == "8": digits = "7" + digits[1:]
     elif len(digits) == 10: digits = "7" + digits
-    if len(digits) == 11 and digits.startswith("79"): return digits
+    # ИЗМЕНЕНО: Теперь берем любые номера на 7 (и мобильные, и городские)
+    if len(digits) == 11 and digits.startswith("7"): return digits
     return None
 
 def has_website(tags):
@@ -444,5 +444,5 @@ def process_feedback(message, feedback_type):
 if __name__ == "__main__":
     init_db()
     threading.Thread(target=start_web_server, daemon=True).start()
-    print("🤖 Бот v16.2 (ФИНАЛ) запущен.")
+    print("🤖 Бот v17.0 (Расширенный поиск) запущен.")
     bot.infinity_polling(timeout=60, long_polling_timeout=60)

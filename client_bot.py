@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # ============================================================
-# Telegram-бот «Свежие клиенты без сайта» v10.0 (СИСТЕМА ПОДПИСОК)
+# Telegram-бот «Свежие клиенты без сайта» v10.1 (ИСПРАВЛЕННЫЙ)
 # ============================================================
 
 import telebot
@@ -13,20 +13,24 @@ import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import urllib3
+
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # ============ НАСТРОЙКИ ============
 BOT_TOKEN = "9002989493:AAGAGn6y-B-0cSkJVMkmdeGrcIrL2IP_W7I"
 bot = telebot.TeleBot(BOT_TOKEN)
 
-# Твой ID (владельца)
 ADMIN_ID = 7637628167  
-DAYS_FOR_SUB = 30 # На сколько дней даем доступ по умолчанию
+DAYS_FOR_SUB = 30 
 
 DB_FILE = "bot_database.db"
 
+# Добавлено 3-е зеркало для надежности
 OVERPASS_MIRRORS = [
     "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
-    "https://overpass-api.de/api/interpreter"
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter"
 ]
 HEADERS = {"User-Agent": "ClientFinderBot/1.0 (clientfinder@yandex.ru)"}
 
@@ -51,7 +55,6 @@ def init_db():
     conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
     c.execute('''CREATE TABLE IF NOT EXISTS phones (phone TEXT PRIMARY KEY)''')
-    # Таблица подписчиков: user_id и дата окончания подписки
     c.execute('''CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, expire_date TEXT)''')
     conn.commit()
     conn.close()
@@ -88,11 +91,9 @@ def is_allowed(user_id):
     if not res: return False
     
     expire_date = datetime.strptime(res[0], "%Y-%m-%d %H:%M:%S")
-    if expire_date > datetime.now():
-        return True
-    return False
+    return expire_date > datetime.now()
 
-# ============ МИНИ-ВЕБСЕРВЕР ДЛЯ RENDER ============
+# ============ МИНИ-ВЕБСЕРВЕР ============
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200); self.end_headers(); self.wfile.write(b"Bot is alive!")
@@ -154,7 +155,7 @@ def search_businesses(city, category_key, max_results=10):
 # ============ ОТПРАВКА ============
 def send_cards(chat_id, businesses):
     if not businesses:
-        bot.send_message(chat_id, "😕 Новых клиентов не найдено.")
+        bot.send_message(chat_id, "😕 Новых клиентов не найдено (или сервера OSM перегружены).")
         return
     for i, b in enumerate(businesses, 1):
         offer = f"Добрый день! Увидел «{b['name']}» на карте — у вас нет сайта... Могу сделать сайт за 2500₽. Интересно?"
@@ -185,11 +186,9 @@ def cmd_add_user(message):
     if message.chat.id != ADMIN_ID: return
     try:
         new_id = int(message.text.split()[1])
-        # Считаем дату окончания подписки
         expire = (datetime.now() + timedelta(days=DAYS_FOR_SUB)).strftime("%Y-%m-%d %H:%M:%S")
         conn = sqlite3.connect(DB_FILE)
         c = conn.cursor()
-        # Добавляем или обновляем подписку
         c.execute("INSERT OR REPLACE INTO users (user_id, expire_date) VALUES (?, ?)", (new_id, expire))
         conn.commit(); conn.close()
         bot.send_message(message.chat.id, f"✅ Пользователь {new_id} добавлен.\nПодписка до: {expire}")
@@ -223,9 +222,39 @@ def btn_auto(message):
         
     threading.Thread(target=search_task, daemon=True).start()
 
+# ВОЗВРАЩАЕМ ОБРАБОТКУ ТЕКСТА (Ручной поиск)
+@bot.message_handler(content_types=['text'])
+def handle_text(message):
+    if not is_allowed(message.chat.id): return
+    
+    parts = message.text.strip().split()
+    if len(parts) < 2:
+        bot.send_message(message.chat.id, "⚠️ Формат: <code>Город ниша</code>\nПример: <code>Москва кафе</code>", parse_mode="HTML")
+        return
+
+    city, category = None, None
+    for i in range(len(parts) - 1, 0, -1):
+        pc, pcat = " ".join(parts[:i]), parts[i].lower()
+        if pc in CITY_COORDS and pcat in PROFIT_NICHES: city, category = pc, pcat; break
+
+    if not city:
+        city, category = parts[0], parts[-1].lower()
+        if city not in CITY_COORDS: bot.send_message(message.chat.id, f"❓ Город «{city}» нет в словаре."); return
+        if category not in PROFIT_NICHES: bot.send_message(message.chat.id, f"❓ Ниша «{category}» не найдена."); return
+
+    status = bot.send_message(message.chat.id, f"🔎 Ищу «{category}» в «{city}»...")
+    
+    def search_task():
+        results = search_businesses(city, category, max_results=10)
+        try: bot.delete_message(message.chat.id, status.message_id)
+        except: pass
+        send_cards(message.chat.id, results)
+        
+    threading.Thread(target=search_task, daemon=True).start()
+
 # ============ ЗАПУСК ============
 if __name__ == "__main__":
     init_db()
     threading.Thread(target=start_web_server, daemon=True).start()
-    print("🤖 Бот v10.0 (Подписки) запущен.")
+    print("🤖 Бот v10.1 (Исправленный) запущен.")
     bot.infinity_polling(timeout=60, long_polling_timeout=60)

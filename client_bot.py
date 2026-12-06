@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # ============================================================
-# Telegram-бот «Свежие клиенты без сайта» v10.1 (ИСПРАВЛЕННЫЙ)
+# Telegram-бот «Свежие клиенты без сайта» v16.2 (ФИНАЛ)
 # ============================================================
 
 import telebot
@@ -19,14 +19,19 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # ============ НАСТРОЙКИ ============
 BOT_TOKEN = "9002989493:AAGAGn6y-B-0cSkJVMkmdeGrcIrL2IP_W7I"
+BOT_USERNAME = "client_search_05_bot" 
 bot = telebot.TeleBot(BOT_TOKEN)
 
 ADMIN_ID = 7637628167  
-DAYS_FOR_SUB = 30 
+PRICE_RUB = 300 
+
+# ТВОЯ ССЫЛКА НА СБЕР
+SBER_LINK = "https://www.sberbank.ru/ru/choise_bank?requisiteNumber=79944487255&bankCode=100000000111" 
 
 DB_FILE = "bot_database.db"
+LAST_SEARCH_TIME = {} 
+DAILY_SEARCH_COUNT = {} 
 
-# Добавлено 3-е зеркало для надежности
 OVERPASS_MIRRORS = [
     "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
     "https://overpass-api.de/api/interpreter",
@@ -50,12 +55,17 @@ PROFIT_NICHES = {
     "фитнес": '["leisure"="fitness_centre"]', "аптека": '["amenity"="pharmacy"]',
 }
 
-# ============ БАЗА ДАННЫХ (SQLITE) ============
+# ============ БАЗА ДАННЫХ ============
 def init_db():
     conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
     c.execute('''CREATE TABLE IF NOT EXISTS phones (phone TEXT PRIMARY KEY)''')
-    c.execute('''CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, expire_date TEXT)''')
+    c.execute('''CREATE TABLE IF NOT EXISTS users (
+        user_id INTEGER PRIMARY KEY, 
+        expire_date TEXT,
+        referrer_id INTEGER,
+        bonus_paid INTEGER DEFAULT 0
+    )''')
     conn.commit()
     conn.close()
 
@@ -81,17 +91,28 @@ def save_phones(phones):
     conn.close()
     return count
 
-def is_allowed(user_id):
-    if user_id == ADMIN_ID: return True
+def get_user(user_id):
     conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
-    c.execute("SELECT expire_date FROM users WHERE user_id = ?", (user_id,))
+    c.execute("SELECT expire_date, referrer_id, bonus_paid FROM users WHERE user_id = ?", (user_id,))
     res = c.fetchone()
     conn.close()
-    if not res: return False
-    
-    expire_date = datetime.strptime(res[0], "%Y-%m-%d %H:%M:%S")
-    return expire_date > datetime.now()
+    return res
+
+def add_subscription(user_id, days):
+    expire = (datetime.now() + timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+    conn = sqlite3.connect(DB_FILE)
+    c = conn.cursor()
+    c.execute("UPDATE users SET expire_date = ? WHERE user_id = ?", (expire, user_id))
+    conn.commit()
+    conn.close()
+    return expire
+
+def is_allowed(user_id):
+    if user_id == ADMIN_ID: return True
+    res = get_user(user_id)
+    if not res or not res[0]: return False
+    return datetime.strptime(res[0], "%Y-%m-%d %H:%M:%S") > datetime.now()
 
 # ============ МИНИ-ВЕБСЕРВЕР ============
 class HealthHandler(BaseHTTPRequestHandler):
@@ -147,21 +168,31 @@ def search_businesses(city, category_key, max_results=10):
         phone = clean_phone_strict(tags.get("phone") or tags.get("contact:phone"))
         if not phone or phone in used: continue
         
+        el_lat = el.get("lat") or el.get("center", {}).get("lat")
+        el_lon = el.get("lon") or el.get("center", {}).get("lon")
+        
         addr = ", ".join([a for a in [tags.get("addr:street"), tags.get("addr:housenumber")] if a]) or "адрес не указан"
-        found.append({"name": name, "address": addr, "phone": phone})
+        found.append({"name": name, "address": addr, "phone": phone, "lat": el_lat, "lon": el_lon})
         if len(found) >= max_results: break
     return found
 
-# ============ ОТПРАВКА ============
 def send_cards(chat_id, businesses):
     if not businesses:
-        bot.send_message(chat_id, "😕 Новых клиентов не найдено (или сервера OSM перегружены).")
+        bot.send_message(chat_id, "😕 Новых клиентов не найдено (или сервера OSM перегружены).\nПопробуйте еще раз!")
         return
     for i, b in enumerate(businesses, 1):
         offer = f"Добрый день! Увидел «{b['name']}» на карте — у вас нет сайта... Могу сделать сайт за 2500₽. Интересно?"
         wa_url = f"https://wa.me/{b['phone']}?text=" + requests.utils.quote(offer)
+        
         card = f"<b>{i}. {b['name']}</b>\n📍 {b['address']}\n📞 +{b['phone']}"
-        kb = types.InlineKeyboardMarkup().add(types.InlineKeyboardButton("💬 Написать в WhatsApp", url=wa_url))
+        
+        kb = types.InlineKeyboardMarkup()
+        kb.add(types.InlineKeyboardButton("💬 Написать в WhatsApp", url=wa_url))
+        
+        if b['lat'] and b['lon']:
+            map_url = f"https://yandex.ru/maps/?pt={b['lon']},{b['lat']}&z=17&l=map"
+            kb.add(types.InlineKeyboardButton("📍 Открыть на карте", url=map_url))
+        
         bot.send_message(chat_id, card, parse_mode="HTML", reply_markup=kb)
         time.sleep(0.3)
 
@@ -170,30 +201,137 @@ def send_cards(chat_id, businesses):
 
 # ============ ОБРАБОТЧИКИ ============
 def main_keyboard():
-    kb = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=1)
+    kb = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
     kb.add(types.KeyboardButton("🎲 Авто-поиск"), types.KeyboardButton("📋 Категории"))
+    kb.add(types.KeyboardButton("💳 Оплатить (СБП)"), types.KeyboardButton("🔗 Моя ссылка"))
+    kb.add(types.KeyboardButton("✍️ Оставить отзыв"), types.KeyboardButton("🐞 Нашел ошибку"))
     return kb
 
 @bot.message_handler(commands=['start'])
 def cmd_start(message):
-    if not is_allowed(message.chat.id):
-        bot.send_message(message.chat.id, "⛔ Ваша подписка истекла или не активирована.\nДля продления напишите: @ваш_ник_в_тг")
-        return
-    bot.send_message(message.chat.id, "👋 Добро пожаловать!\nБот ищет клиентов на сайты.", reply_markup=main_keyboard())
+    args = message.text.split()
+    referrer_id = None
+    if len(args) > 1 and args[1].startswith("ref"):
+        try: referrer_id = int(args[1].replace("ref", ""))
+        except: pass
 
+    user = get_user(message.chat.id)
+    if not user:
+        conn = sqlite3.connect(DB_FILE)
+        c = conn.cursor()
+        c.execute("INSERT INTO users (user_id, expire_date, referrer_id) VALUES (?, NULL, ?)", (message.chat.id, referrer_id))
+        conn.commit(); conn.close()
+
+    if not is_allowed(message.chat.id) and message.chat.id != ADMIN_ID:
+        text = (
+            "👋 <b>Добро пожаловать в бот «Свежие клиенты»!</b>\n\n"
+            "Этот бот находит бизнесы, у которых <b>есть телефон, но НЕТ сайта</b>.\n\n"
+            "⚠️ <b>У вас нет активной подписки.</b>\n"
+            f"Стоимость доступа — <b>{PRICE_RUB} ₽</b> на 30 дней.\n\n"
+            "Нажмите кнопку ниже, чтобы оплатить и получить доступ 👇"
+        )
+        kb = types.ReplyKeyboardMarkup(resize_keyboard=True)
+        kb.add(types.KeyboardButton("💳 Оплатить (СБП)"))
+        bot.send_message(message.chat.id, text, parse_mode="HTML", reply_markup=kb)
+        return
+    
+    if message.chat.id == ADMIN_ID:
+        sub_text = "👑 У вас безлимитный доступ (Админ)."
+    else:
+        user_data = get_user(message.chat.id)
+        expire_date = datetime.strptime(user_data[0], "%Y-%m-%d %H:%M:%S")
+        sub_text = f"📅 Ваша подписка активна до: <b>{expire_date.strftime('%d.%m.%Y')}</b>"
+
+    welcome_text = (
+        "👋 <b>Добро пожаловать в бот «Свежие клиенты»!</b>\n\n"
+        "📖 <b>Инструкция:</b>\n"
+        "1️⃣ <b>🎲 Авто-поиск</b> — бот сам выберет город и нишу.\n"
+        "2️⃣ <b>📋 Категории</b> — список городов и ниш.\n"
+        "3️⃣ Ручной поиск: <code>Город ниша</code> (пример: <code>Москва кафе</code>).\n\n"
+        "⚠️ <b>Важно:</b> Не спамьте в WhatsApp! Пишите по 5-10 сообщений в день, иначе ваш номер заблокируют.\n\n"
+        f"{sub_text}\n\n"
+        "Приятной работы! 👇"
+    )
+    bot.send_message(message.chat.id, welcome_text, parse_mode="HTML", reply_markup=main_keyboard())
+
+# === ОПЛАТА СБП ===
+@bot.message_handler(func=lambda m: m.text == "💳 Оплатить (СБП)")
+def btn_pay_sbp(message):
+    if is_allowed(message.chat.id) and message.chat.id != ADMIN_ID:
+        bot.send_message(message.chat.id, "✅ У вас уже есть активная подписка!")
+        return
+        
+    text = (
+        f"💳 <b>Оплата подписки</b>\n\n"
+        f"Сумма: <b>{PRICE_RUB} ₽</b>\n"
+        f"Срок: 30 дней\n\n"
+        f"1. Переведите {PRICE_RUB} ₽ по ссылке ниже:\n"
+        f"<a href='{SBER_LINK}'>💳 Перевести {PRICE_RUB} ₽ по СБП</a>\n\n"
+        f"2. После перевода нажмите кнопку «✅ Я оплатил».\n"
+        f"3. Админ проверит перевод и выдаст вам доступ."
+    )
+    kb = types.InlineKeyboardMarkup()
+    kb.add(types.InlineKeyboardButton("✅ Я оплатил", callback_data="check_payment"))
+    bot.send_message(message.chat.id, text, parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
+
+@bot.callback_query_handler(func=lambda call: call.data == "check_payment")
+def callback_check_payment(call):
+    user_info = f"@{call.from_user.username}" if call.from_user.username else "без ника"
+    bot.answer_callback_query(call.id, "Заявка отправлена админу. Ожидайте подтверждения.")
+    bot.send_message(call.message.chat.id, "⏳ Спасибо! Админ проверит перевод и выдаст доступ.")
+    
+    admin_msg = (
+        f"🔔 <b>ЗАЯВКА НА ОПЛАТУ!</b>\n\n"
+        f"Ник: {user_info}\n"
+        f"ID: <code>{call.from_user.id}</code>\n"
+        f"Сумма: {PRICE_RUB} ₽\n\n"
+        f"<i>Проверь перевод в Сбере.</i>\n"
+        f"Если деньги пришли, скопируй ID и отправь боту:\n"
+        f"<code>/add {call.from_user.id}</code>"
+    )
+    bot.send_message(ADMIN_ID, admin_msg, parse_mode="HTML")
+
+# === РЕФЕРАЛЬНАЯ ССЫЛКА ===
+@bot.message_handler(func=lambda m: m.text == "🔗 Моя ссылка")
+def btn_ref(message):
+    if not is_allowed(message.chat.id): return
+    ref_link = f"https://t.me/{BOT_USERNAME}?start=ref{message.chat.id}"
+    bot.send_message(message.chat.id, f"🔗 Ваша ссылка:\n<code>{ref_link}</code>\n\nЗа каждого друга +10 дней! 🎁", parse_mode="HTML")
+
+# === КАТЕГОРИИ ===
+@bot.message_handler(func=lambda m: m.text == "📋 Категории")
+def btn_categories(message):
+    if not is_allowed(message.chat.id): return
+    niches = ", ".join(PROFIT_NICHES.keys())
+    cities = ", ".join(CITY_COORDS.keys())
+    bot.send_message(message.chat.id, f"🏙 Города:\n{cities}\n\n🏷 Ниши:\n{niches}\n\nПример: <code>Москва кафе</code>", parse_mode="HTML")
+
+# === АДМИН-КОМАНДЫ ===
 @bot.message_handler(commands=['add'])
 def cmd_add_user(message):
     if message.chat.id != ADMIN_ID: return
     try:
         new_id = int(message.text.split()[1])
-        expire = (datetime.now() + timedelta(days=DAYS_FOR_SUB)).strftime("%Y-%m-%d %H:%M:%S")
         conn = sqlite3.connect(DB_FILE)
         c = conn.cursor()
-        c.execute("INSERT OR REPLACE INTO users (user_id, expire_date) VALUES (?, ?)", (new_id, expire))
+        c.execute("INSERT OR IGNORE INTO users (user_id, expire_date) VALUES (?, NULL)", (new_id,))
         conn.commit(); conn.close()
-        bot.send_message(message.chat.id, f"✅ Пользователь {new_id} добавлен.\nПодписка до: {expire}")
-    except:
-        bot.send_message(message.chat.id, "⚠️ Формат: /add 123456789")
+        expire = add_subscription(new_id, 30)
+        bot.send_message(message.chat.id, f"✅ Пользователь {new_id} добавлен (30 дней).\nДо: {expire}")
+    except: bot.send_message(message.chat.id, "⚠️ /add ID")
+
+@bot.message_handler(commands=['addtest'])
+def cmd_add_test(message):
+    if message.chat.id != ADMIN_ID: return
+    try:
+        new_id = int(message.text.split()[1])
+        conn = sqlite3.connect(DB_FILE)
+        c = conn.cursor()
+        c.execute("INSERT OR IGNORE INTO users (user_id, expire_date) VALUES (?, NULL)", (new_id,))
+        conn.commit(); conn.close()
+        expire = add_subscription(new_id, 3)
+        bot.send_message(message.chat.id, f"✅ Тест на 3 дня для {new_id}.\nДо: {expire}")
+    except: bot.send_message(message.chat.id, "⚠️ /addtest ID")
 
 @bot.message_handler(commands=['stats'])
 def cmd_stats(message):
@@ -201,15 +339,39 @@ def cmd_stats(message):
     conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
     c.execute("SELECT COUNT(*) FROM users")
-    users_count = c.fetchone()[0]
+    u = c.fetchone()[0]
     c.execute("SELECT COUNT(*) FROM phones")
-    phones_count = c.fetchone()[0]
+    p = c.fetchone()[0]
     conn.close()
-    bot.send_message(message.chat.id, f"📊 Статистика:\n👥 Подписчиков: {users_count}\n📞 Номеров в базе: {phones_count}")
+    bot.send_message(message.chat.id, f"📊 Подписчиков: {u}\n📞 Номеров: {p}")
+
+# === ПОИСК С АНТИ-СПАМОМ ===
+def check_limits(user_id):
+    now = time.time()
+    last_time = LAST_SEARCH_TIME.get(user_id, 0)
+    
+    if now - last_time < 60:
+        return f"⏳ Подождите {int(60 - (now - last_time))} сек. перед новым поиском."
+    
+    if user_id not in DAILY_SEARCH_COUNT:
+        DAILY_SEARCH_COUNT[user_id] = {"count": 0, "date": datetime.now().date()}
+    elif DAILY_SEARCH_COUNT[user_id]["date"] != datetime.now().date():
+        DAILY_SEARCH_COUNT[user_id] = {"count": 0, "date": datetime.now().date()}
+        
+    if DAILY_SEARCH_COUNT[user_id]["count"] >= 20:
+        return "⏳ Вы достигли дневного лимита (20 поисков). Возвращайтесь завтра!"
+    
+    LAST_SEARCH_TIME[user_id] = now
+    DAILY_SEARCH_COUNT[user_id]["count"] += 1
+    return None
 
 @bot.message_handler(func=lambda m: m.text == "🎲 Авто-поиск")
 def btn_auto(message):
     if not is_allowed(message.chat.id): return
+    limit_error = check_limits(message.chat.id)
+    if limit_error:
+        bot.send_message(message.chat.id, limit_error); return
+
     city = random.choice(list(CITY_COORDS.keys()))
     niche = random.choice(list(PROFIT_NICHES.keys()))
     status = bot.send_message(message.chat.id, f"🎲 Ищу «{niche}» в «{city}»...")
@@ -222,15 +384,16 @@ def btn_auto(message):
         
     threading.Thread(target=search_task, daemon=True).start()
 
-# ВОЗВРАЩАЕМ ОБРАБОТКУ ТЕКСТА (Ручной поиск)
 @bot.message_handler(content_types=['text'])
 def handle_text(message):
     if not is_allowed(message.chat.id): return
-    
+    limit_error = check_limits(message.chat.id)
+    if limit_error:
+        bot.send_message(message.chat.id, limit_error); return
+
     parts = message.text.strip().split()
     if len(parts) < 2:
-        bot.send_message(message.chat.id, "⚠️ Формат: <code>Город ниша</code>\nПример: <code>Москва кафе</code>", parse_mode="HTML")
-        return
+        bot.send_message(message.chat.id, "⚠️ Формат: <code>Город ниша</code>", parse_mode="HTML"); return
 
     city, category = None, None
     for i in range(len(parts) - 1, 0, -1):
@@ -239,8 +402,8 @@ def handle_text(message):
 
     if not city:
         city, category = parts[0], parts[-1].lower()
-        if city not in CITY_COORDS: bot.send_message(message.chat.id, f"❓ Город «{city}» нет в словаре."); return
-        if category not in PROFIT_NICHES: bot.send_message(message.chat.id, f"❓ Ниша «{category}» не найдена."); return
+        if city not in CITY_COORDS: bot.send_message(message.chat.id, f"❓ Город «{city}» нет."); return
+        if category not in PROFIT_NICHES: bot.send_message(message.chat.id, f"❓ Ниша «{category}» нет."); return
 
     status = bot.send_message(message.chat.id, f"🔎 Ищу «{category}» в «{city}»...")
     
@@ -252,9 +415,34 @@ def handle_text(message):
         
     threading.Thread(target=search_task, daemon=True).start()
 
+# === ОТЗЫВЫ И БАГИ ===
+@bot.message_handler(func=lambda m: m.text == "✍️ Оставить отзыв")
+def ask_for_review(message):
+    if not is_allowed(message.chat.id): return
+    msg = bot.send_message(message.chat.id, "Напиши пару слов о боте.")
+    bot.register_next_step_handler(msg, process_feedback, "отзыв")
+
+@bot.message_handler(func=lambda m: m.text == "🐞 Нашел ошибку")
+def ask_for_bug(message):
+    if not is_allowed(message.chat.id): return
+    msg = bot.send_message(message.chat.id, "Опиши, что не работает.")
+    bot.register_next_step_handler(msg, process_feedback, "ошибку")
+
+def process_feedback(message, feedback_type):
+    if not is_allowed(message.chat.id): return
+    user_info = f"@{message.from_user.username}" if message.from_user.username else f"ID: {message.chat.id}"
+    if feedback_type == "отзыв":
+        admin_msg = f"📝 <b>ОТЗЫВ</b> от {user_info}:\n{message.text}"
+    else:
+        admin_msg = f"🐞 <b>БАГ</b> от {user_info}:\n{message.text}"
+    try:
+        bot.send_message(ADMIN_ID, admin_msg, parse_mode="HTML")
+        bot.send_message(message.chat.id, "✅ Спасибо! Отправлено.")
+    except: pass
+
 # ============ ЗАПУСК ============
 if __name__ == "__main__":
     init_db()
     threading.Thread(target=start_web_server, daemon=True).start()
-    print("🤖 Бот v10.1 (Исправленный) запущен.")
+    print("🤖 Бот v16.2 (ФИНАЛ) запущен.")
     bot.infinity_polling(timeout=60, long_polling_timeout=60)

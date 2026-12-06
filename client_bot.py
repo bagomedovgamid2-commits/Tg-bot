@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # ============================================================
-# Telegram-бот «Свежие клиенты без сайта» v17.0 (Расширенный поиск)
+# Telegram-бот «Свежие клиенты без сайта» v17.1 (Кнопка Позвонить)
 # ============================================================
 
 import telebot
@@ -135,7 +135,6 @@ def clean_phone_strict(raw):
     digits = "".join(c for c in str(raw) if c.isdigit())
     if len(digits) == 11 and digits[0] == "8": digits = "7" + digits[1:]
     elif len(digits) == 10: digits = "7" + digits
-    # ИЗМЕНЕНО: Теперь берем любые номера на 7 (и мобильные, и городские)
     if len(digits) == 11 and digits.startswith("7"): return digits
     return None
 
@@ -187,11 +186,15 @@ def send_cards(chat_id, businesses):
         card = f"<b>{i}. {b['name']}</b>\n📍 {b['address']}\n📞 +{b['phone']}"
         
         kb = types.InlineKeyboardMarkup()
-        kb.add(types.InlineKeyboardButton("💬 Написать в WhatsApp", url=wa_url))
+        # Кнопка WhatsApp
+        kb.add(types.InlineKeyboardButton("💬 WhatsApp", url=wa_url))
+        # Кнопка Позвонить (работает всегда)
+        kb.add(types.InlineKeyboardButton("📞 Позвонить", url=f"tel:+{b['phone']}"))
         
+        # Карта
         if b['lat'] and b['lon']:
             map_url = f"https://yandex.ru/maps/?pt={b['lon']},{b['lat']}&z=17&l=map"
-            kb.add(types.InlineKeyboardButton("📍 Открыть на карте", url=map_url))
+            kb.add(types.InlineKeyboardButton("📍 На карте", url=map_url))
         
         bot.send_message(chat_id, card, parse_mode="HTML", reply_markup=kb)
         time.sleep(0.3)
@@ -248,7 +251,7 @@ def cmd_start(message):
         "1️⃣ <b>🎲 Авто-поиск</b> — бот сам выберет город и нишу.\n"
         "2️⃣ <b>📋 Категории</b> — список городов и ниш.\n"
         "3️⃣ Ручной поиск: <code>Город ниша</code> (пример: <code>Москва кафе</code>).\n\n"
-        "⚠️ <b>Важно:</b> Не спамьте в WhatsApp! Пишите по 5-10 сообщений в день, иначе ваш номер заблокируют.\n\n"
+        "⚠️ <b>Важно:</b> Не спамьте в WhatsApp! Если номера нет в WhatsApp, используйте кнопку «Позвонить».\n\n"
         f"{sub_text}\n\n"
         "Приятной работы! 👇"
     )
@@ -444,5 +447,5 @@ def process_feedback(message, feedback_type):
 if __name__ == "__main__":
     init_db()
     threading.Thread(target=start_web_server, daemon=True).start()
-    print("🤖 Бот v17.0 (Расширенный поиск) запущен.")
+    print("🤖 Бот v17.1 (Кнопка Позвонить) запущен.")
     bot.infinity_polling(timeout=60, long_polling_timeout=60)

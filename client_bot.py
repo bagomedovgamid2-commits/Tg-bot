@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # ============================================================
-# Telegram-бот «Свежие клиенты без сайта» v9.0 (ЗАЩИЩЕННАЯ ВЕРСИЯ)
+# Telegram-бот «Свежие клиенты без сайта» v10.0 (СИСТЕМА ПОДПИСОК)
 # ============================================================
 
 import telebot
@@ -18,8 +18,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 BOT_TOKEN = "9002989493:AAGAGn6y-B-0cSkJVMkmdeGrcIrL2IP_W7I"
 bot = telebot.TeleBot(BOT_TOKEN)
 
-# Твой ID вписан сюда
+# Твой ID (владельца)
 ADMIN_ID = 7637628167  
+DAYS_FOR_SUB = 30 # На сколько дней даем доступ по умолчанию
 
 DB_FILE = "bot_database.db"
 
@@ -50,7 +51,8 @@ def init_db():
     conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
     c.execute('''CREATE TABLE IF NOT EXISTS phones (phone TEXT PRIMARY KEY)''')
-    c.execute('''CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY)''')
+    # Таблица подписчиков: user_id и дата окончания подписки
+    c.execute('''CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, expire_date TEXT)''')
     conn.commit()
     conn.close()
 
@@ -80,12 +82,17 @@ def is_allowed(user_id):
     if user_id == ADMIN_ID: return True
     conn = sqlite3.connect(DB_FILE)
     c = conn.cursor()
-    c.execute("SELECT user_id FROM users WHERE user_id = ?", (user_id,))
+    c.execute("SELECT expire_date FROM users WHERE user_id = ?", (user_id,))
     res = c.fetchone()
     conn.close()
-    return res is not None
+    if not res: return False
+    
+    expire_date = datetime.strptime(res[0], "%Y-%m-%d %H:%M:%S")
+    if expire_date > datetime.now():
+        return True
+    return False
 
-# ============ МИНИ-ВЕБСЕРВЕР ============
+# ============ МИНИ-ВЕБСЕРВЕР ДЛЯ RENDER ============
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200); self.end_headers(); self.wfile.write(b"Bot is alive!")
@@ -95,7 +102,7 @@ def start_web_server():
     port = int(os.environ.get("PORT", 10000))
     HTTPServer(("0.0.0.0", port), HealthHandler).serve_forever()
 
-# ============ ФИЛЬТР КАЧЕСТВА ============
+# ============ ПОИСК ============
 def is_valid_name(name):
     if not name: return False
     name_lower = name.lower().strip()
@@ -113,7 +120,6 @@ def clean_phone_strict(raw):
 def has_website(tags):
     return any(tags.get(k) for k in ("website", "contact:website", "url"))
 
-# ============ OVERPASS ============
 def overpass_query(lat, lon, tag_filter):
     query = f"[out:json][timeout:25];(node(around:20000,{lat},{lon}){tag_filter};way(around:20000,{lat},{lon}){tag_filter};);out center tags;"
     for mirror in OVERPASS_MIRRORS:
@@ -170,25 +176,37 @@ def main_keyboard():
 @bot.message_handler(commands=['start'])
 def cmd_start(message):
     if not is_allowed(message.chat.id):
-        bot.send_message(message.chat.id, "⛔ Доступ закрыт. Это коммерческий бот.\nДля покупки подписки напишите: @ваш_ник_в_тг")
+        bot.send_message(message.chat.id, "⛔ Ваша подписка истекла или не активирована.\nДля продления напишите: @ваш_ник_в_тг")
         return
     bot.send_message(message.chat.id, "👋 Добро пожаловать!\nБот ищет клиентов на сайты.", reply_markup=main_keyboard())
-    
-    if message.chat.id == ADMIN_ID:
-        bot.send_message(message.chat.id, "👑 Вы админ.\nЧтобы добавить клиента, напишите:\n<code>/add 123456789</code>", parse_mode="HTML")
 
 @bot.message_handler(commands=['add'])
 def cmd_add_user(message):
     if message.chat.id != ADMIN_ID: return
     try:
         new_id = int(message.text.split()[1])
+        # Считаем дату окончания подписки
+        expire = (datetime.now() + timedelta(days=DAYS_FOR_SUB)).strftime("%Y-%m-%d %H:%M:%S")
         conn = sqlite3.connect(DB_FILE)
         c = conn.cursor()
-        c.execute("INSERT OR IGNORE INTO users (user_id) VALUES (?)", (new_id,))
+        # Добавляем или обновляем подписку
+        c.execute("INSERT OR REPLACE INTO users (user_id, expire_date) VALUES (?, ?)", (new_id, expire))
         conn.commit(); conn.close()
-        bot.send_message(message.chat.id, f"✅ Пользователь {new_id} добавлен в белый список!")
+        bot.send_message(message.chat.id, f"✅ Пользователь {new_id} добавлен.\nПодписка до: {expire}")
     except:
         bot.send_message(message.chat.id, "⚠️ Формат: /add 123456789")
+
+@bot.message_handler(commands=['stats'])
+def cmd_stats(message):
+    if message.chat.id != ADMIN_ID: return
+    conn = sqlite3.connect(DB_FILE)
+    c = conn.cursor()
+    c.execute("SELECT COUNT(*) FROM users")
+    users_count = c.fetchone()[0]
+    c.execute("SELECT COUNT(*) FROM phones")
+    phones_count = c.fetchone()[0]
+    conn.close()
+    bot.send_message(message.chat.id, f"📊 Статистика:\n👥 Подписчиков: {users_count}\n📞 Номеров в базе: {phones_count}")
 
 @bot.message_handler(func=lambda m: m.text == "🎲 Авто-поиск")
 def btn_auto(message):
@@ -209,5 +227,5 @@ def btn_auto(message):
 if __name__ == "__main__":
     init_db()
     threading.Thread(target=start_web_server, daemon=True).start()
-    print("🤖 Бот v9.0 (Защищенный) запущен.")
+    print("🤖 Бот v10.0 (Подписки) запущен.")
     bot.infinity_polling(timeout=60, long_polling_timeout=60)
